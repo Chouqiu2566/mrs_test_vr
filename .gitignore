@@ -1,0 +1,82 @@
+# ROS 2 / colcon generated workspace outputs
+/log/
+/openflex_ws/build/
+/openflex_ws/install/
+/openflex_ws/log/
+/openflex_ws/.cache/lerobot_runtime_py310/
+
+# Local build variants and large training data (keep files locally, never commit)
+/build_workdisk/
+/install/
+/log_workdisk/
+/openflex_ws/build_*/
+/openflex_ws/install_*/
+/openflex_ws/log_*/
+/openflex_ws/datasets/
+/openflex_ws/outputs/
+/.codex/
+/.vscode/
+/MRS_ROBOT_sim/
+
+# Independent voice application repository; keep it physically inside this
+# checkout while preserving its own Git history and boundary.
+/MRS_ROBOT_voice/
+
+# Per-machine paths, hosts, and SSH configuration stay local
+# Machine-specific YAMLs stay local; portable examples live in examples/.
+/openflex_ws/src/openflex_integrated/openflex_gui/openflex_gui/config/simulation_machines/*.yaml
+!/openflex_ws/src/openflex_integrated/openflex_gui/openflex_gui/config/simulation_machines/examples/*.yaml
+/openflex_ws/src/openflex_integrated/openflex_gui/openflex_gui/runtime/
+
+# Python test and bytecode caches
+__pycache__/
+.pytest_cache/
+
+# Discussion-only drafts (临时评审稿不入仓，正式文档走 docs/)
+/discuss/
+
+# GUI refactor one-shot scripts and intermediate extracts
+/openflex_ws/src/openflex_integrated/openflex_gui/openflex_gui/extract_*.py
+/openflex_ws/src/openflex_integrated/openflex_gui/openflex_gui/*_methods.txt
+/openflex_ws/src/openflex_integrated/openflex_gui/openflex_gui/refactor_summary.md
+/openflex_ws/src/openflex_integrated/openflex_gui/openflex_gui/verify_*.sh
+/openflex_ws/src/openflex_integrated/openflex_gui/openflex_gui/*.py.new
+
+# UI prototype drafts and ad-hoc screenshot dumps
+/openflex_ws/src/openflex_integrated/openflex_gui/prototype/
+/*_screenshots_*/
+/build/
+
+# Agent/editor 散落产物：工作区根临时测试、空文件、codex 标记
+/openflex_ws/test_*.py
+/openflex_ws/untitled.txt
+**/.codex
+
+# Hermes agent 工作目录（plans/tasks/logs 均不入仓）
+/.hermes/
+
+# VLA runtime cache (lerobot py310 runtime)
+/openflex_ws/src/openflex_vla/.cache/
+
+# Temporary backup copies
+*.bak
+*.bak_*
+*.bak-*
+*.bak[0-9]*
+*.backup
+
+# Robot runtime, models and deployed WebXR environment
+/.runtime/
+/openflex_models/
+/openflex_ws/models/
+/MRS_VR/.venv/
+/MRS_VR/.runtime/*
+!/MRS_VR/.runtime/start-webxr.sh
+
+# Source snapshot: keep backups, generated VR exports and machine camera profiles local
+/repair_backups/
+/MRS_VR/.runtime/
+/MRS_VR/webxr/out/
+/openflex_ws/src/openflex_vla/config/cameras/cameras_config.yaml
+/openflex_ws/src/openflex_vla/config/cameras/cameras_config_30fps.yaml
+/openflex_ws/src/openflex_vla/config/cameras/cameras_config_arena_30fps.yaml

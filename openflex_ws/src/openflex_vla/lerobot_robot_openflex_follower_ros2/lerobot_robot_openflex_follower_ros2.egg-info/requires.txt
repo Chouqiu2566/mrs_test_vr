@@ -1,0 +1,10 @@
+lerobot
+opencv-python
+PyYAML
+rclpy
+numpy<2.0,>=1.21
+
+[dev]
+pytest
+black
+mypy

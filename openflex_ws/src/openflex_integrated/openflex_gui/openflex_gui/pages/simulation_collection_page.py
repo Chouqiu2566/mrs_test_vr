@@ -1,0 +1,496 @@
+"""UI builder for the simulation data-collection segment."""
+from __future__ import annotations
+
+from PySide6.QtCore import QSignalBlocker
+
+from ..main_window import (
+    DATA_COLLECTION_PROFILES,
+    COLLECTION_MODES,
+    _COLLECTION_MODE_HINT,
+    QAbstractSpinBox,
+    QCheckBox,
+    QComboBox,
+    QFont,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QProgressBar,
+    QSpinBox,
+    QTimer,
+    QVBoxLayout,
+    QWidget,
+    Qt,
+)
+
+
+_COLLECTION_SENSORS = (
+    ('camera_head', '头部相机'),
+    ('camera_left', '左手相机'),
+    ('camera_right', '右手相机'),
+    ('camera_base', '底盘相机'),
+    ('lidar', '雷达'),
+    ('imu', 'IMU'),
+    ('tactile_proxy_left_inner', '左手内侧触觉'),
+    ('tactile_proxy_left_outer', '左手外侧触觉'),
+    ('tactile_proxy_right_inner', '右手内侧触觉'),
+    ('tactile_proxy_right_outer', '右手外侧触觉'),
+)
+
+_SOURCE_GROUPS = (
+    ('camera', '相机传感', ('camera_head', 'camera_left', 'camera_right', 'camera_base')),
+    ('lidar', '雷达与定位', ('lidar', 'imu')),
+    ('tactile', '触觉传感', (
+        'tactile_proxy_left_inner', 'tactile_proxy_left_outer',
+        'tactile_proxy_right_inner', 'tactile_proxy_right_outer',
+    )),
+    ('robot', '机器人状态', ('robot_state',)),
+)
+
+
+def _capture_object_suffix(field: str) -> str:
+    return ''.join(part.capitalize() for part in field.split('_'))
+
+
+def build_simulation(self) -> QWidget:
+    page = QWidget()
+    page.setObjectName('simulationCollectionSegment')
+    self.sim_collection_segment = page
+    root = QVBoxLayout(page)
+    root.setContentsMargins(0, 0, 0, 0)
+    root.setSpacing(12)
+
+    title = QLabel('数据采集')
+    title.setObjectName('pageTitle')
+    title.setFont(QFont('Sans', 22, QFont.Bold))
+    subtitle = QLabel('启动完整的 Arena 环境后开始采集，数据保存为 HDF5 格式。')
+    subtitle.setObjectName('pageSubtitle')
+    subtitle.setWordWrap(True)
+    root.addWidget(title)
+    root.addWidget(subtitle)
+
+    # ========== 卡片 1：采集参数 ==========
+    config_card = QFrame()
+    config_card.setObjectName('collectionFrequencyCard')
+    self.collection_parameters_card = config_card
+    config_layout = QVBoxLayout(config_card)
+    config_layout.setContentsMargins(12, 10, 12, 10)
+    config_layout.setSpacing(5)
+    config_title = QLabel('采集参数')
+    config_title.setObjectName('cardTitle')
+    config_layout.addWidget(config_title)
+
+    form = QGridLayout()
+    form.setHorizontalSpacing(12)
+    form.setVerticalSpacing(4)
+
+    # 第一行：数据集帧率 + 时钟同步
+    form.addWidget(QLabel('数据集帧率'), 0, 0)
+    self.collection_output_fps_combo = QComboBox()
+    self.collection_output_fps_combo.setObjectName('collectionOutputFps')
+    for profile in DATA_COLLECTION_PROFILES:
+        self.collection_output_fps_combo.addItem(profile['label'], profile['id'])
+    default_index = self.collection_output_fps_combo.findData('rate_30hz')
+    if default_index >= 0:
+        self.collection_output_fps_combo.setCurrentIndex(default_index)
+    form.addWidget(self.collection_output_fps_combo, 0, 1)
+
+    form.addWidget(QLabel('时钟同步'), 0, 2)
+    self.collection_clock_sync_combo = QComboBox()
+    self.collection_clock_sync_combo.setObjectName('collectionClockSync')
+    self.collection_clock_sync_combo.addItem('自动同步', 'auto')
+    self.collection_clock_sync_combo.addItem('系统时钟', 'system')
+    self.collection_clock_sync_combo.addItem('ROS 2 时钟', 'ros2')
+    self.collection_clock_sync_combo.addItem('仿真时钟', 'simulation')
+    form.addWidget(self.collection_clock_sync_combo, 0, 3)
+
+    # 仿真采集固定写入 HDF5；LeRobot 转换统一在数据管理页执行。
+    form.addWidget(QLabel('存放路径'), 1, 0)
+    storage_row = QHBoxLayout()
+    initial_storage_path = ''
+    storage_targets = getattr(self, 'simulation_targets', None)
+    storage_combo = getattr(self, 'simulation_target_combo', None)
+    if storage_targets and storage_combo is not None:
+        initial_storage_path = str(
+            storage_targets.get(storage_combo.currentData(), {}).get(
+                'arena_hdf5_root', ''
+            )
+            or ''
+        )
+    self.collection_storage_path_edit = QLineEdit(initial_storage_path)
+    self.collection_storage_path_edit.setObjectName('collectionStoragePath')
+    self.collection_storage_path_edit.setPlaceholderText('例如 /data/openflex/episodes')
+    storage_row.addWidget(self.collection_storage_path_edit, 1)
+    self.collection_storage_browse_button = self._button('浏览', 'secondary')
+    self.collection_storage_browse_button.setObjectName('collectionStorageBrowseButton')
+    storage_row.addWidget(self.collection_storage_browse_button)
+    self.collection_storage_path_edit.setToolTip(
+        '采集的原始 Episode 在仿真机器上的保存目录（本机 / 远程均可）'
+    )
+    self.collection_storage_path_edit.textChanged.connect(
+        self._on_collection_storage_path_changed
+    )
+    self.collection_storage_path_edit.editingFinished.connect(
+        self._on_collection_storage_path_edited
+    )
+    self.collection_storage_browse_button.clicked.connect(
+        self._on_collection_storage_browse
+    )
+    form.addLayout(storage_row, 1, 1, 1, 3)
+
+    # 第三行：采集集数 + 单集最大时长 + 休息最大时长
+    form.addWidget(QLabel('采集集数'), 2, 0)
+    self.collection_episodes_spin = QSpinBox()
+    self.collection_episodes_spin.setObjectName('collectionEpisodes')
+    self.collection_episodes_spin.setRange(1, 9999)
+    self.collection_episodes_spin.setValue(1)
+    self.collection_episodes_spin.setButtonSymbols(QAbstractSpinBox.PlusMinus)
+    form.addWidget(self.collection_episodes_spin, 2, 1)
+
+    form.addWidget(QLabel('单集最大时长 (s)'), 2, 2)
+    self.collection_episode_duration_spin = QSpinBox()
+    self.collection_episode_duration_spin.setObjectName('collectionEpisodeDuration')
+    self.collection_episode_duration_spin.setRange(1, 3600)
+    self.collection_episode_duration_spin.setValue(60)
+    self.collection_episode_duration_spin.setButtonSymbols(QAbstractSpinBox.PlusMinus)
+    form.addWidget(self.collection_episode_duration_spin, 2, 3)
+
+    form.addWidget(QLabel('休息最大时长 (s)'), 3, 0)
+    self.collection_rest_duration_spin = QSpinBox()
+    self.collection_rest_duration_spin.setObjectName('collectionRestDuration')
+    self.collection_rest_duration_spin.setRange(0, 3600)
+    self.collection_rest_duration_spin.setValue(30)
+    self.collection_rest_duration_spin.setButtonSymbols(QAbstractSpinBox.PlusMinus)
+    form.addWidget(self.collection_rest_duration_spin, 3, 1)
+
+    # 回合数（HDF5/Arena 采集集数）：镜像 arena_control_panel.episode_count_spin
+    # （后端 episodes_getter 读那个控件；本页提供可见编辑入口，双向同步）
+    form.addWidget(QLabel('回合数'), 4, 0)
+    self.collection_total_rounds_spin = QSpinBox()
+    self.collection_total_rounds_spin.setObjectName('collectionTotalRounds')
+    self.collection_total_rounds_spin.setRange(1, 10000)
+    self.collection_total_rounds_spin.setValue(10)
+    self.collection_total_rounds_spin.setButtonSymbols(QAbstractSpinBox.PlusMinus)
+    form.addWidget(self.collection_total_rounds_spin, 4, 1, 1, 3)
+
+    # Rerun 开关
+    self.collection_rerun_check = QCheckBox('启用 Rerun 诊断')
+    self.collection_rerun_check.setObjectName('collectionRerun')
+    self.collection_rerun_check.setChecked(False)
+    form.addWidget(self.collection_rerun_check, 3, 2, 1, 2)
+
+    # 回合数双向同步：本页 spin ↔ arena_control_panel.episode_count_spin
+    # （后端 episodes_getter 只读 Arena 面板控件；kit 启动的 --episodes 由它提供）
+    def _sync_rounds_to_arena(value: int) -> None:
+        arena_panel = getattr(self, 'arena_control_panel', None)
+        arena_spin = getattr(arena_panel, 'episode_count_spin', None) if arena_panel is not None else None
+        if arena_spin is not None and arena_spin.value() != value:
+            blocker = QSignalBlocker(arena_spin)
+            arena_spin.setValue(value)
+            del blocker
+
+    def _sync_rounds_from_arena(value: int) -> None:
+        page_spin = getattr(self, 'collection_total_rounds_spin', None)
+        if page_spin is not None and page_spin.value() != value:
+            blocker = QSignalBlocker(page_spin)
+            page_spin.setValue(value)
+            del blocker
+
+    self.collection_total_rounds_spin.valueChanged.connect(_sync_rounds_to_arena)
+    self.collection_total_rounds_spin.valueChanged.emit(
+        self.collection_total_rounds_spin.value()
+    )
+    if (
+        hasattr(self, 'arena_control_panel')
+        and self.arena_control_panel is not None
+    ):
+        self.arena_control_panel.episode_count_spin.valueChanged.connect(
+            _sync_rounds_from_arena
+        )
+
+    # 采集方式（观测维度）：与真机页 combo_data_mode 双向同步，写入共享 schema
+    form.addWidget(QLabel('采集方式'), 5, 0)
+    self.collection_mode_combo = QComboBox()
+    self.collection_mode_combo.setObjectName('collectionMode')
+    for mode_id, mode_text in COLLECTION_MODES:
+        self.collection_mode_combo.addItem(mode_text, mode_id)
+    self.collection_mode_combo.setCurrentIndex(
+        self.collection_mode_combo.findData('chassis_lio')
+    )
+    self.collection_mode_combo.setToolTip(_COLLECTION_MODE_HINT)
+    self.collection_mode_combo.currentIndexChanged.connect(
+        lambda _index: self._on_data_collection_mode_changed(
+            self.collection_mode_combo.currentData()
+        )
+    )
+    form.addWidget(self.collection_mode_combo, 5, 1, 1, 3)
+
+    config_layout.addLayout(form)
+    self.collection_format_destination_hint = QLabel(
+        '仿真采集固定保存为 HDF5；需要训练格式时，请到“数据管理”页转换为 LeRobot。'
+    )
+    self.collection_format_destination_hint.setObjectName('collectionHdf5Hint')
+    self.collection_format_destination_hint.setWordWrap(True)
+    self.collection_format_destination_hint.setStyleSheet('color: #6b7280;')
+    config_layout.addWidget(self.collection_format_destination_hint)
+
+    # 采集内容开关（从真机页搬过来的 source_specs）
+    source_label = QLabel('采集内容')
+    source_label.setObjectName('cardTitle')
+    source_label.setStyleSheet('font-weight: 700; margin-top: 8px;')
+    config_layout.addWidget(source_label)
+
+    source_specs_dict = {
+        **{key: label for key, label in _COLLECTION_SENSORS},
+        'robot_state': '机器人状态',
+    }
+    source_grid = QGridLayout()
+    source_grid.setHorizontalSpacing(10)
+    source_grid.setVerticalSpacing(6)
+    self.collection_sensor_checks = {}
+    self.collection_sensor_status = {}
+
+    for index, (group_key, group_title, keys) in enumerate(_SOURCE_GROUPS):
+        group_row, group_column = divmod(index, 2)
+        group = QFrame()
+        group.setObjectName(f'collectionSourceGroup{group_key.title()}')
+        group_layout = QVBoxLayout(group)
+        group_layout.setContentsMargins(12, 10, 12, 8)
+        group_layout.setSpacing(3)
+        group_title_label = QLabel(group_title)
+        group_title_label.setObjectName('collectionSourceGroupTitle')
+        group_title_label.setStyleSheet('color: #2f80ed; font-weight: 700;')
+        group_layout.addWidget(group_title_label)
+
+        for key in keys:
+            suffix = _capture_object_suffix(key)
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            name = QLabel(source_specs_dict.get(key, key))
+            name.setObjectName(f'collectionSourceLabel{suffix}')
+            checkbox = QCheckBox()
+            checkbox.setObjectName(f'collectionSource{suffix}')
+            checkbox.setEnabled(False)
+            status = QLabel('●')
+            status.setObjectName(f'collectionSourceStatus{suffix}')
+            status.setAlignment(Qt.AlignCenter)
+            status.setStyleSheet('color: #9aa4b2;')
+            status.setToolTip('未开启')
+
+            if key == 'robot_state':
+                checkbox.setChecked(True)
+                checkbox.setToolTip('该输入由采集器固定写入')
+                status.setStyleSheet('color: #2f80ed;')
+                status.setToolTip('固定写入')
+            else:
+                self.collection_sensor_checks[key] = checkbox
+                self.collection_sensor_status[key] = status
+
+            row.addWidget(name, 1)
+            row.addWidget(checkbox)
+            row.addWidget(status)
+            group_layout.addLayout(row)
+        source_grid.addWidget(group, group_row, group_column)
+
+    config_layout.addLayout(source_grid)
+    root.addWidget(config_card)
+
+    # ========== 卡片 2：采集状态与控制（抄真机页 controls_card）==========
+    controls_card = QFrame()
+    controls_card.setObjectName('collectionStatusCard')
+    controls_layout = QVBoxLayout(controls_card)
+    controls_layout.setContentsMargins(12, 10, 12, 10)
+    controls_layout.setSpacing(5)
+    controls_title = QLabel('采集状态')
+    controls_title.setObjectName('cardTitle')
+    controls_layout.addWidget(controls_title)
+
+    # 条件状态条（复用真机页的结构）
+    condition_strip = QHBoxLayout()
+    condition_strip.setSpacing(8)
+    self.collection_condition_labels = {}
+    for key, label in (
+        ('wholebody', '整机控制'),
+        ('camera', '相机传感'),
+        ('tactile', '触觉传感'),
+        ('schema', '数据格式'),
+    ):
+        cell = QFrame()
+        cell.setObjectName(f'collectionConditionCard{key.title()}')
+        cell_layout = QHBoxLayout(cell)
+        cell_layout.setContentsMargins(10, 0, 10, 0)
+        cell_layout.setSpacing(8)
+        title_label = QLabel(label)
+        state = QLabel('●')
+        state.setObjectName(f'collectionCondition{key.title()}')
+        state.setProperty('state', 'unknown')
+        state.setAlignment(Qt.AlignCenter)
+        state.setMinimumHeight(24)
+        state.setToolTip(label)
+        cell_layout.addWidget(title_label)
+        cell_layout.addStretch(1)
+        cell_layout.addWidget(state)
+        condition_strip.addWidget(cell, 1)
+        self.collection_condition_labels[key] = state
+    controls_layout.addLayout(condition_strip)
+
+    self.collection_status_label = QLabel('尚未开始')
+    self.collection_status_label.setObjectName('collectionStatus')
+    controls_layout.addWidget(self.collection_status_label)
+    self.collection_data_mode_status = QLabel('数据模式：标准采集（真值）')
+    self.collection_data_mode_status.setObjectName('collectionDataModeStatus')
+    controls_layout.addWidget(self.collection_data_mode_status)
+
+    self.collection_progress_label = QLabel()
+    self.collection_progress_label.setObjectName('collectionProgress')
+    controls_layout.addWidget(self.collection_progress_label)
+
+    self.collection_progress_bar = QProgressBar()
+    self.collection_progress_bar.setObjectName('collectionProgressBar')
+    self.collection_progress_bar.setTextVisible(False)
+    self.collection_progress_bar.setFixedHeight(7)
+    controls_layout.addWidget(self.collection_progress_bar)
+
+    # 开始/停止采集 + 全部关闭按钮
+    actions = QHBoxLayout()
+    self.btn_collection_start = self._button('开始采集', 'primary')
+    self.btn_collection_start.setObjectName('collectionStartButton')
+    self.btn_collection_start.setEnabled(False)
+    self.btn_collection_start.setToolTip('环境启动后可开始采集')
+    self.btn_collection_start.clicked.connect(self._on_arena_capture_start)
+
+    self.btn_collection_stop = self._button('保存本集 →', 'secondary')
+    self.btn_collection_stop.setObjectName('collectionStopButton')
+    self.btn_collection_stop.setEnabled(False)
+    self.btn_collection_stop.clicked.connect(self._on_arena_capture_save)
+    self.btn_collection_discard = self._button('丢弃重录 ←', 'secondary')
+    self.btn_collection_discard.setObjectName('collectionDiscardButton')
+    self.btn_collection_discard.setEnabled(False)
+    self.btn_collection_discard.clicked.connect(self._on_arena_capture_discard)
+
+    self.btn_shutdown_all = self._button('全部关闭', 'danger')
+    self.btn_shutdown_all.setObjectName('shutdownAllButton')
+    self.btn_shutdown_all.setToolTip('停止采集和 Arena 环境')
+    self.btn_shutdown_all.clicked.connect(self._on_shutdown_all)
+
+    actions.addWidget(self.btn_collection_start)
+    actions.addWidget(self.btn_collection_stop)
+    actions.addWidget(self.btn_collection_discard)
+    actions.addStretch(1)
+    actions.addWidget(self.btn_shutdown_all)
+    controls_layout.addLayout(actions)
+    root.addWidget(controls_card)
+
+    # 保留后端需要的控件别名（兼容性）
+    self.single_entry_dataset_root_edit = self.collection_storage_path_edit
+    self.single_entry_output_fps_combo = self.collection_output_fps_combo
+    self.data_collection_subtitle = subtitle
+    # 隐藏兼容载体：旧 Worker 配置持久化仍读写这些字段。
+    # 字段与状态文本，但当前布局未提供对应控件；用不可见控件承载，界面无变化。
+    self.single_entry_episode_status = QLabel('', page)
+    self.single_entry_episode_status.setObjectName('singleEntryEpisodeStatus')
+    self.single_entry_episode_status.setVisible(False)
+    self.single_entry_dataset_id_edit = QLineEdit('', page)
+    self.single_entry_dataset_id_edit.setObjectName('singleEntryDatasetId')
+    self.single_entry_dataset_id_edit.setVisible(False)
+    self.btn_single_entry_episode_start = self._button('开始采集', 'primary')
+    self.btn_single_entry_episode_start.setObjectName('singleEntryEpisodeStartButton')
+    self.btn_single_entry_episode_start.setVisible(False)
+    self.btn_single_entry_episode_start.clicked.connect(
+        self._on_single_entry_episode_start
+    )
+    self.btn_single_entry_episode_save = self._button('保存并质检', 'secondary')
+    self.btn_single_entry_episode_save.setObjectName('singleEntryEpisodeSaveButton')
+    self.btn_single_entry_episode_save.setVisible(False)
+    self.btn_single_entry_episode_save.clicked.connect(
+        lambda: self._post_isaaclab_worker_command('/api/v1/episode/save')
+    )
+    self.btn_single_entry_episode_discard = self._button('丢弃 Episode', 'secondary')
+    self.btn_single_entry_episode_discard.setObjectName('singleEntryEpisodeDiscardButton')
+    self.btn_single_entry_episode_discard.setVisible(False)
+    self.btn_single_entry_episode_discard.clicked.connect(
+        lambda: self._post_isaaclab_worker_command('/api/v1/episode/discard')
+    )
+    self.btn_single_entry_environment_reset = self._button('环境复位', 'secondary')
+    self.btn_single_entry_environment_reset.setObjectName('singleEntryEnvironmentResetButton')
+    self.btn_single_entry_environment_reset.setVisible(False)
+    self.btn_single_entry_environment_reset.clicked.connect(
+        lambda: self._post_isaaclab_worker_command('/api/v1/environment/reset')
+    )
+
+    # 就绪检查定时器（从旧代码移过来）
+    def _sync_collection_readiness():
+        if self.runtime_mode != 'sim':
+            return
+        sensor_controls = {
+            **self.sim_sensor_configuration_controls,
+            **self.sim_tactile_controls,
+        }
+        for sensor_id, check in self.collection_sensor_checks.items():
+            control = sensor_controls.get(sensor_id)
+            enabled = bool(control and control['enabled'].isChecked())
+            check.setChecked(enabled)
+            self.collection_sensor_status[sensor_id].setStyleSheet(
+                'color: #2f80ed;' if enabled else 'color: #9aa4b2;'
+            )
+
+        def _set_readiness(key, text, state):
+            label = self.collection_readiness_labels[key]
+            label.setText(text)
+            label.setProperty('state', state)
+            label.style().unpolish(label)
+            label.style().polish(label)
+
+        config_ready = True
+        arena_panel = self.arena_control_panel
+        for key, combo, label_text in (
+            ('robot', None, '机器人'),
+            ('scene', arena_panel.scene_combo, '场景'),
+            ('task', arena_panel.task_combo, '任务'),
+        ):
+            if combo is None:
+                _set_readiness(key, '由场景决定', 'ready')
+            else:
+                selected = bool(combo.currentData())
+                config_ready = config_ready and selected
+                _set_readiness(
+                    key,
+                    '已选择' if selected else '未选择',
+                    'ready' if selected else 'missing',
+                )
+
+        enabled_count = sum(check.isChecked() for check in self.collection_sensor_checks.values())
+        sensors_enabled = enabled_count > 0
+        _set_readiness(
+            'sensor',
+            f'{enabled_count} 项开启' if sensors_enabled else '未开启',
+            'ready' if sensors_enabled else 'missing',
+        )
+
+        env_ready = bool(self._isaaclab_session_ready)
+        env_running = bool(getattr(self.isaaclab_worker_runner, 'is_running', False))
+        if env_ready:
+            _set_readiness('env', '已就绪', 'ready')
+        elif env_running:
+            _set_readiness('env', '启动中', 'unknown')
+        else:
+            _set_readiness('env', '未启动', 'missing')
+
+        start_enabled = self.btn_single_entry_session_start.isEnabled()
+        if env_ready:
+            summary = '环境已就绪'
+        elif env_running:
+            summary = '启动中'
+        elif config_ready and sensors_enabled and start_enabled:
+            summary = '可以启动'
+        else:
+            summary = '待完成配置'
+        self.collection_ready_summary.setText(summary)
+
+    readiness_timer = QTimer(page)
+    readiness_timer.setInterval(500)
+    readiness_timer.timeout.connect(_sync_collection_readiness)
+    readiness_timer.start()
+
+    return page
